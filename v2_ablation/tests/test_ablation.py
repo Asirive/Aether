@@ -1,6 +1,7 @@
 """Tests for the ablation harness. CPU only, tiny models, no downloads."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 import sys
@@ -19,7 +20,7 @@ import runner  # noqa: E402
 import train  # noqa: E402
 
 TINY = arms.Dims(vocab=97, d_model=64, d_inner=192, n_layers=4, n_heads=2, d_k=32, max_seq=128,
-                 ssm_head_dim=16, ssm_state_dim=16, chunk=16, window=16)
+                 ssm_head_dim=16, ssm_state_dim=16, chunk=16)
 
 
 def tiny_cfg(**kw):
@@ -86,6 +87,13 @@ def test_lfm_style_arm_has_windowed_attention_in_every_third_slot():
 def test_lfm_style_arm_runs_in_both_stages():
     for stage in ("screen", "main"):
         assert ("lfm_style", 0) in arms.STAGES[stage]["queue"]
+
+
+def test_model_size_settings_stay_the_same_so_saved_checkpoints_resume():
+    # Checkpoints store these and refuse to resume if any key or value differs.
+    assert dataclasses.asdict(arms.Dims()) == dict(
+        vocab=50257, d_model=512, d_inner=1536, n_layers=12, n_heads=8, d_k=64, max_seq=1024,
+        ssm_head_dim=32, ssm_state_dim=64, chunk=32)
 
 
 def test_standard_init_for_all_arms_and_old_init_only_where_asked():

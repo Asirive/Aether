@@ -60,7 +60,6 @@ class Dims:
     ssm_head_dim: int = 32
     ssm_state_dim: int = 64
     chunk: int = 32             # compressed-attention chunk
-    window: int = 128           # sliding-window attention: a quarter of the training length
 
 
 @dataclass(frozen=True)
@@ -117,7 +116,8 @@ def build(name: str, dims: Dims = Dims()) -> AetherForCausalLM:
     for block, kind in zip(model.blocks, arm.block * (L // 4)):
         if kind == "swa":
             block.mixer = SlidingWindowAttention(
-                dims.d_model, dims.n_heads, dims.d_k, dims.max_seq, dims.window)
+                dims.d_model, dims.n_heads, dims.d_k, dims.max_seq,
+                window=dims.max_seq // 8)   # 128: a quarter of the training length
     if not arm.old_init:
         _standard_init(model)
     return model
