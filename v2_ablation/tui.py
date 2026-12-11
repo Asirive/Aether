@@ -19,6 +19,7 @@ from rich.table import Table  # noqa: E402
 from rich.text import Text  # noqa: E402
 from textual.app import App, ComposeResult  # noqa: E402
 from textual.containers import Horizontal, Vertical  # noqa: E402
+from textual.theme import Theme  # noqa: E402
 from textual.widgets import DataTable, Footer, ProgressBar, RichLog, Static  # noqa: E402
 from textual_plotext import PlotextPlot  # noqa: E402
 
@@ -106,10 +107,14 @@ class Dashboard(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        # The plot takes its colours from the app theme.
+        self.register_theme(Theme(name="aether", primary="#38bdf8", accent="#fbbf24", dark=True,
+                                  background="#0b1020", surface="#0f172a", panel="#111a33",
+                                  foreground="#e2e8f0"))
+        self.theme = "aether"
         self.query_one("#now").border_title = "Now training"
         self.query_one(DataTable).add_columns(
             "Arm", "What changes", "Status", "Progress", "Val loss", "vs transformer", "Copy", "tok/s")
-        self.query_one(PlotextPlot).auto_theme = False      # keep the panel colours below
         self.call_after_refresh(self.refresh_all)           # after layout, so the log knows its width
         self.set_interval(2.0, self.refresh_all)
 
@@ -256,10 +261,6 @@ class Dashboard(App):
         plt = widget.plt
         plt.clear_data()
         plt.clear_figure()
-        plt.theme("pro")
-        plt.canvas_color((15, 23, 42))
-        plt.axes_color((15, 23, 42))
-        plt.ticks_color((148, 163, 184))
         extra = iter(EXTRA_COLORS)
         for name, (x, y) in data.items():
             plt.plot(x, y, label=name, color=LINE_COLORS.get(name) or next(extra), marker="braille")
@@ -283,7 +284,7 @@ class Dashboard(App):
         for s in shown:
             style = ("bold #f87171" if ds.is_error(s) else "#fbbf24" if "Warning" in s or "paused" in s
                      else "#4ade80" if "DONE" in s else "#cbd5e1")
-            log.write(Text(s, style=style))
+            log.write(Text(s, style=style), width=log.scrollable_content_region.width or None)
 
 
 if __name__ == "__main__":
