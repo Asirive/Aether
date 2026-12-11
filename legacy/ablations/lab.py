@@ -384,8 +384,32 @@ def _py_files(source: str) -> list[Path]:
     return sorted(set(files))
 
 
+FINEWEB_PATH = Path(os.environ.get("AETHER_FINEWEB", str(REPO_ROOT / "data" / "fineweb_edu_80mb.jsonl")))
+
+
+def _fineweb_corpus(max_bytes: int | None) -> tuple[torch.Tensor, torch.Tensor]:
+    """Byte-level FineWeb-Edu (sample-10BT, first docs in stream order), split by document:
+    every 10th document is validation. Fetch with scripts/prep_fineweb.py."""
+    train, val = bytearray(), bytearray()
+    with open(FINEWEB_PATH) as f:
+        for i, line in enumerate(f):
+            if max_bytes and len(train) + len(val) >= max_bytes:
+                break
+            b = json.loads(line).encode("utf-8", "replace")
+            (val if i % 10 == 0 else train).extend(b + b"\x00")
+    def to_t(b: bytearray) -> torch.Tensor:
+        t = torch.frombuffer(b, dtype=torch.uint8).long()
+        return t.masked_fill_(t == 0, EOS)
+    return to_t(train), to_t(val)
+
+
 def corpus(max_bytes: int | None = None, seed: int = 0, source: str | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     source = source or CORPUS_SOURCE
+    if source == "fineweb":
+        key = (max_bytes, 0, "fineweb")
+        if key not in _CORPUS:
+            _CORPUS[key] = _fineweb_corpus(max_bytes)
+        return _CORPUS[key]
     max_bytes = max_bytes or (24_000_000 if source == "stdlib" else 120_000_000)
     key = (max_bytes, seed, source)
     if key in _CORPUS:
@@ -626,7 +650,7 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--out", required=True)
     ap.add_argument("--fp32", action="store_true", help="disable bf16 autocast")
-    ap.add_argument("--data", choices=["stdlib", "big"], default="stdlib",
+    ap.add_argument("--data", choices=["stdlib", "big", "fineweb"], default="stdlib",
                     help="big = stdlib + installed packages, deduplicated (~100 MB, no repetition at 6400 steps)")
     args = ap.parse_args()
     global USE_AMP, CORPUS_SOURCE
