@@ -16,11 +16,36 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "legacy"))
 
+from aether.components.attention import CausalSelfAttention  # noqa: E402
 from aether.model import AetherConfig, AetherForCausalLM  # noqa: E402
+
+
+class SlidingWindowAttention(CausalSelfAttention):
+    """Causal attention over the last `window` positions only, like LFM3's SWA layers."""
+
+    def __init__(self, d_model, n_heads, d_k, max_seq_len, window):
+        super().__init__(d_model, n_heads, d_k, max_seq_len=max_seq_len)
+        i = torch.arange(max_seq_len)
+        gap = i.view(-1, 1) - i.view(1, -1)
+        self.register_buffer("win_mask", (gap >= 0) & (gap < window), persistent=False)
+
+    def forward(self, x):
+        b, length, _ = x.shape
+
+        def heads(t):
+            return t.view(b, length, self.n_heads, self.d_k).transpose(1, 2)
+
+        q = self._rope(heads(self.w_q(x)))
+        k = self._rope(heads(self.w_k(x)))
+        out = F.scaled_dot_product_attention(q, k, heads(self.w_v(x)),
+                                             attn_mask=self.win_mask[:length, :length])
+        return self.w_o(out.transpose(1, 2).reshape(b, length, self.n_heads * self.d_k))
 
 
 @dataclass(frozen=True)
@@ -35,6 +60,7 @@ class Dims:
     ssm_head_dim: int = 32
     ssm_state_dim: int = 64
     chunk: int = 32             # compressed-attention chunk
+    window: int = 128           # sliding-window attention: a quarter of the training length
 
 
 @dataclass(frozen=True)
@@ -55,6 +81,8 @@ ARMS: dict[str, Arm] = {
     "conv3_attn": Arm(("conv", "conv", "conv", "attn"), what="v2, SSM -> conv"),
     "v2_fsa2": Arm(("conv", "ssm", "conv", "fsa2"), what="v2, attention -> compressed attention"),
     "v2_router": Arm(("conv", "ssm", "conv", "attn"), router=True, what="v2 + causal depth router"),
+    # The block layout of LFM3, rebuilt from our parts; not Liquid's actual model.
+    "lfm_style": Arm(("conv", "conv", "swa", "attn"), what="LFM-style: conv, conv, window attn, attn"),
     "transformer_oldinit": Arm(("attn", "attn", "attn", "attn"), old_init=True,
                                what="baseline, CPU-lab init"),
     "v2_oldinit": Arm(("conv", "ssm", "conv", "attn"), old_init=True, what="v2, CPU-lab init"),
@@ -81,11 +109,15 @@ def build(name: str, dims: Dims = Dims()) -> AetherForCausalLM:
     config = AetherConfig(
         vocab_size=dims.vocab, d_model=dims.d_model, d_inner=dims.d_inner, n_layers=L,
         n_heads=dims.n_heads, d_k=dims.d_k, max_seq_len=dims.max_seq,
-        arch="aether_v2", layer_pattern=arm.block * (L // 4),
+        arch="aether_v2", layer_pattern=tuple("attn" if m == "swa" else m for m in arm.block) * (L // 4),
         ssm_head_dim=dims.ssm_head_dim, ssm_state_dim=dims.ssm_state_dim,
         fsa2_chunk_size=dims.chunk, mod_routing_points=points, mod_keep_ratios=keep,
     )
     model = AetherForCausalLM(config)
+    for block, kind in zip(model.blocks, arm.block * (L // 4)):
+        if kind == "swa":
+            block.mixer = SlidingWindowAttention(
+                dims.d_model, dims.n_heads, dims.d_k, dims.max_seq, dims.window)
     if not arm.old_init:
         _standard_init(model)
     return model
@@ -100,13 +132,13 @@ STAGES: dict[str, dict] = {
         _COMMON, tokens=20_000_000, warmup=250, eval_every=250, ckpt_every=250,
         queue=[(a, 0) for a in (
             "transformer", "v2", "transformer_oldinit", "v2_oldinit", "add_ssm", "add_conv",
-            "no_attn", "ssm3_attn", "conv3_attn", "v2_fsa2", "v2_router")],
+            "no_attn", "ssm3_attn", "conv3_attn", "v2_fsa2", "v2_router", "lfm_style")],
     ),
     # The comparison that counts (about 2.5 hours per arm). Highest-value arms first.
     "main": dict(
         _COMMON, tokens=150_000_000, warmup=1000, eval_every=500, ckpt_every=250,
         queue=[(a, 0) for a in (
             "transformer", "v2", "add_ssm", "add_conv", "no_attn", "ssm3_attn",
-            "conv3_attn", "v2_fsa2", "v2_router")] + [("transformer", 1), ("v2", 1)],
+            "conv3_attn", "v2_fsa2", "v2_router", "lfm_style")] + [("transformer", 1), ("v2", 1)],
     ),
 }

@@ -19,7 +19,7 @@ import runner  # noqa: E402
 import train  # noqa: E402
 
 TINY = arms.Dims(vocab=97, d_model=64, d_inner=192, n_layers=4, n_heads=2, d_k=32, max_seq=128,
-                 ssm_head_dim=16, ssm_state_dim=16, chunk=16)
+                 ssm_head_dim=16, ssm_state_dim=16, chunk=16, window=16)
 
 
 def tiny_cfg(**kw):
@@ -66,6 +66,26 @@ def test_every_arm_is_causal(name):
         la = m(a, return_logits=True)["logits"][:, :40]
         lb = m(b, return_logits=True)["logits"][:, :40]
     torch.testing.assert_close(la, lb)
+
+
+def test_lfm_style_arm_has_windowed_attention_in_every_third_slot():
+    torch.manual_seed(0)
+    m = arms.build("lfm_style", TINY).eval()
+    kinds = [type(b.mixer).__name__ for b in m.blocks]
+    assert kinds == ["GatedShortConv", "GatedShortConv", "SlidingWindowAttention", "CausalSelfAttention"]
+    swa = m.blocks[2].mixer
+    x = torch.randn(1, 40, 64)
+    y = x.clone()
+    y[0, 5] += 1.0
+    with torch.no_grad():
+        changed = (swa(x) - swa(y)).abs().amax(dim=-1)[0] > 1e-6
+    # window 16: position 5 is visible to positions 5..20 and to nothing else
+    assert changed.nonzero().flatten().tolist() == list(range(5, 21))
+
+
+def test_lfm_style_arm_runs_in_both_stages():
+    for stage in ("screen", "main"):
+        assert ("lfm_style", 0) in arms.STAGES[stage]["queue"]
 
 
 def test_standard_init_for_all_arms_and_old_init_only_where_asked():
