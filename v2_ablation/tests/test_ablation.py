@@ -110,6 +110,8 @@ def test_stage_queues_only_name_known_arms_and_share_settings():
     # the arms that decide the design run first
     assert [a for a, _ in arms.STAGES["main"]["queue"][:5]] == [
         "transformer", "v2", "conv3_attn", "ssm3_attn", "lfm_style"]
+    # the router saves no compute here and trains 4x slower: screen only
+    assert "v2_router" not in [a for a, _ in arms.STAGES["main"]["queue"]]
 
 
 # ---- data -------------------------------------------------------------------------------
