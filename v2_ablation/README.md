@@ -8,7 +8,7 @@ same order, the same optimizer settings and the same standard init; only the mix
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "torch[device-gfx1102]==2.15.0+rocm10.2.0"
-.\.venv\Scripts\python.exe -m pip install numpy tokenizers pyarrow huggingface_hub truststore pytest
+.\.venv\Scripts\python.exe -m pip install numpy tokenizers pyarrow huggingface_hub truststore pytest textual textual-plotext
 .\.venv\Scripts\python.exe v2_ablation\data.py
 .\.venv\Scripts\python.exe -m pytest v2_ablation\tests -q
 ```
@@ -17,6 +17,10 @@ Antivirus HTTPS scanning (Avast here) makes pip fail with `CERTIFICATE_VERIFY_FA
 the Windows root certificates to a PEM file and set `PIP_CERT` to it; do not disable verification.
 
 ## Run
+
+**Double-click `dashboard.bat`** for the live dashboard (status, loss chart, queue, errors;
+S starts, X saves and stops). Without it: `start.bat` to run or resume, `stop.bat` to save and stop, `status.bat` to see
+results so far. Closing the window also works but loses up to 250 steps. Or from a terminal:
 
 ```powershell
 .\.venv\Scripts\python.exe v2_ablation\runner.py --hours 8
@@ -36,6 +40,7 @@ checkpoint, and a crashed run is retried. `register_nightly_task.ps1` schedules 
 | `train.py` | one resumable run |
 | `runner.py` | the queue |
 | `report.py` | per-component tables |
+| `tui.py`, `dashboard_state.py` | the dashboard |
 | `results/` | `log.jsonl` and `result.json` per run (committed) |
 | `runs/`, `data/` | checkpoints and tokens (git-ignored, never commit) |
 

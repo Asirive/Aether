@@ -2,6 +2,9 @@
 unfinished one continues from its checkpoint, and it pauses itself after --hours.
 
     python v2_ablation/runner.py --hours 8
+
+Or double-click start.bat / stop.bat / status.bat. stop.bat creates runs/STOP: the current
+run saves its checkpoint and the queue exits.
 """
 from __future__ import annotations
 
@@ -47,13 +50,13 @@ def single_instance(lock: Path):
 
 
 def run_queue(items, results_dir: Path, launch, deadline: float, retries: int = 2,
-              wait: float = 60.0, log=lambda s: None) -> None:
+              wait: float = 60.0, log=lambda s: None, stop_requested=lambda: False) -> None:
     """items: (stage, arm, seed). A GPU crash is retried from the last checkpoint."""
     for stage, arm, seed in items:
         if (results_dir / stage / f"{arm}_s{seed}" / "result.json").exists():
             continue
         for attempt in range(retries + 1):
-            if time.time() >= deadline:
+            if time.time() >= deadline or stop_requested():
                 return
             log(f"start {stage}/{arm}_s{seed} (attempt {attempt + 1})")
             code = launch(stage, arm, seed)
@@ -92,16 +95,24 @@ def main() -> int:
         # A separate process per run: a GPU kernel crash cannot take the queue down.
         cmd = [sys.executable, "-u", str(HERE / "train.py"), "--stage", stage, "--arm", arm,
                "--seed", str(seed), "--deadline", str(deadline)]
-        with open(log_file, "a", encoding="utf-8") as f:
-            return subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT).returncode
+        with open(log_file, "a", encoding="utf-8") as f, subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                encoding="utf-8", errors="replace") as proc:
+            for line in proc.stdout:      # show progress in the window and keep it in the log
+                print(line, end="", flush=True)
+                f.write(line)
+                f.flush()
+        return proc.returncode
 
     items = [(s, arm, seed) for s in a.stages for arm, seed in arms.STAGES[s]["queue"]]
     try:
         with single_instance(HERE / "runs" / "runner.lock"):
+            stop = HERE / "runs" / "STOP"
+            stop.unlink(missing_ok=True)      # left over from the last stop.bat
             keep_awake(True)
             log(f"runner started: stages {a.stages}, hours {a.hours}")
             try:
-                run_queue(items, HERE / "results", launch, deadline, log=log)
+                run_queue(items, HERE / "results", launch, deadline, log=log, stop_requested=stop.exists)
             finally:
                 keep_awake(False)
                 for stage in a.stages:

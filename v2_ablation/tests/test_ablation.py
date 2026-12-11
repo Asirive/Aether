@@ -150,6 +150,22 @@ def test_resume_refuses_a_checkpoint_made_with_other_settings(tmp_path, corpus):
         train.run("transformer", 0, tiny_cfg(lr=5e-4), corpus, tmp_path / "r", tmp_path / "res")
 
 
+def test_saving_waits_out_a_file_briefly_locked_by_another_program(tmp_path, monkeypatch):
+    # Windows: a virus scanner holding the checkpoint makes the rename fail for a moment.
+    real, calls = train.os.replace, []
+
+    def locked_twice(src, dst):
+        calls.append(dst)
+        if len(calls) <= 2:
+            raise PermissionError(5, "Access is denied")
+        real(src, dst)
+
+    monkeypatch.setattr(train.os, "replace", locked_twice)
+    monkeypatch.setattr(train.time, "sleep", lambda s: None)
+    train._atomic_save({"a": torch.ones(1)}, tmp_path / "ckpt.pt")
+    assert len(calls) == 3 and (tmp_path / "ckpt.pt").exists()
+
+
 # ---- runner -----------------------------------------------------------------------------
 def test_runner_skips_done_retries_failures_and_moves_on(tmp_path):
     (tmp_path / "results" / "screen" / "a_s0").mkdir(parents=True)
@@ -184,6 +200,28 @@ def test_second_runner_cannot_start(tmp_path):
                 pass
     with runner.single_instance(tmp_path / "lock"):
         pass
+
+
+def test_stop_file_pauses_a_run_and_it_resumes_once_removed(tmp_path, corpus):
+    stop = tmp_path / "STOP"
+    stop.touch()
+    args = ("transformer", 0, tiny_cfg(), corpus, tmp_path / "r", tmp_path / "res")
+    assert train.run(*args, stop_file=stop) == "paused"
+    assert (tmp_path / "r" / "ckpt.pt").exists()
+    stop.unlink()
+    assert train.run(*args, stop_file=stop) == "done"
+
+
+def test_runner_starts_nothing_more_once_a_stop_is_requested(tmp_path):
+    calls = []
+
+    def launch(stage, arm, seed):
+        calls.append(arm)
+        return runner.EXIT_DONE
+
+    runner.run_queue([("screen", "a", 0), ("screen", "b", 0)], tmp_path, launch,
+                     deadline=float("inf"), wait=0, stop_requested=lambda: bool(calls))
+    assert calls == ["a"]
 
 
 # ---- report -----------------------------------------------------------------------------

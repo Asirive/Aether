@@ -149,15 +149,29 @@ def pick_device(name: str) -> torch.device:
     raise RuntimeError(f"no GPU named {name!r}; refusing to fall back to CPU silently")
 
 
+def _replace(src: Path, dst: Path, tries: int = 12) -> None:
+    """os.replace that outlasts a virus scanner or indexer holding the file (Windows)."""
+    for attempt in range(tries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(min(10.0, 0.5 * 2 ** attempt))
+
+
 def _atomic_save(obj, path: Path) -> None:
     tmp = path.with_suffix(".tmp")
     torch.save(obj, tmp)
-    os.replace(tmp, path)
+    _replace(tmp, path)
 
 
 def run(arm: str, seed: int, cfg: TrainConfig, corpus, run_dir: Path, res_dir: Path,
-        deadline: float = math.inf, max_steps_now: int | None = None, log=lambda s: None) -> str:
-    """Train until done, the deadline, or max_steps_now. Returns "done" or "paused"."""
+        deadline: float = math.inf, max_steps_now: int | None = None,
+        stop_file: Path | None = None, status_file: Path | None = None, status_extra: dict | None = None,
+        status_every: int = 10, log=lambda s: None) -> str:
+    """Train until done, the deadline, max_steps_now, or stop_file appearing. Returns "done" or "paused"."""
     train_tokens, val_tokens = corpus
     run_dir, res_dir = Path(run_dir), Path(res_dir)
     if (res_dir / "result.json").exists():
@@ -190,13 +204,43 @@ def run(arm: str, seed: int, cfg: TrainConfig, corpus, run_dir: Path, res_dir: P
         _atomic_save(dict(model=model.state_dict(), opt=opt.state_dict(), state=state,
                           settings=json.dumps(settings, sort_keys=True)), ckpt_path)
 
+    beat_at = [time.time(), state["step"]]
+    last_beat = {"loss": None, "tok_per_s": None}
+
+    def beat(phase: str, loss_value: float | None = None) -> None:
+        """Small heartbeat file for the dashboard."""
+        if status_file is None:
+            return
+        now = time.time()
+        if loss_value is not None:
+            done_steps = state["step"] - beat_at[1]
+            last_beat["loss"] = loss_value
+            if done_steps and now > beat_at[0]:
+                last_beat["tok_per_s"] = done_steps * cfg.batch * cfg.seq / (now - beat_at[0])
+            beat_at[:] = [now, state["step"]]
+        info = dict(status_extra or {}, arm=arm, seed=seed, step=state["step"], steps=cfg.steps,
+                    phase=phase, time=now, **last_beat)
+        if device.type == "cuda":
+            info.update(vram_gb=torch.cuda.max_memory_reserved() / 1e9,
+                        vram_total_gb=torch.cuda.get_device_properties(device).total_memory / 1e9)
+        try:
+            status_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = status_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(info), encoding="utf-8")
+            os.replace(tmp, status_file)
+        except OSError:
+            pass          # the dashboard is reading it right now; the next beat will land
+
+    beat("starting")
     windows = data.eval_windows(val_tokens, cfg.eval_windows, cfg.seq)
     done_now = 0
     clock = time.time()
     while state["step"] < cfg.steps:
-        if time.time() >= deadline or (max_steps_now is not None and done_now >= max_steps_now):
+        if (time.time() >= deadline or (max_steps_now is not None and done_now >= max_steps_now)
+                or (stop_file is not None and stop_file.exists())):
             state["seconds"] += time.time() - clock
             save()
+            beat("stopped")
             log(f"{arm}: paused at step {state['step']}/{cfg.steps}")
             return "paused"
         step = state["step"]
@@ -223,9 +267,13 @@ def run(arm: str, seed: int, cfg: TrainConfig, corpus, run_dir: Path, res_dir: P
         opt.zero_grad(set_to_none=True)
         state["step"] = step + 1
         done_now += 1
+        if state["step"] % status_every == 0:
+            beat("training", value)
+            beat_at[0] = time.time()
 
         if state["step"] % cfg.eval_every == 0 or state["step"] == cfg.steps:
             state["seconds"] += time.time() - clock
+            beat("evaluating")
             model.eval()
             row = dict(step=state["step"], tokens=state["step"] * cfg.batch * cfg.seq,
                        train_loss=state["loss_sum"] / max(1, state["loss_n"]),
@@ -240,11 +288,13 @@ def run(arm: str, seed: int, cfg: TrainConfig, corpus, run_dir: Path, res_dir: P
                 f"val {row['val_loss']:.3f} copy {row['copy_gain']:+.2f} {row['tok_per_s']:.0f} tok/s")
             state.update(loss_sum=0.0, loss_n=0, max_grad=0.0)
             clock = time.time()
+            beat_at[:] = [clock, state["step"]]       # evaluation time is not training speed
         if state["step"] % cfg.ckpt_every == 0:
             state["seconds"] += time.time() - clock
             save()
             clock = time.time()
 
+    beat("final evaluation")
     model.eval()
     long_n = max(1, cfg.eval_windows // 2)
     result = dict(
@@ -261,7 +311,7 @@ def run(arm: str, seed: int, cfg: TrainConfig, corpus, run_dir: Path, res_dir: P
     _atomic_save(weights, run_dir / "final.pt")
     tmp = res_dir / "result.tmp"
     tmp.write_text(json.dumps(result, indent=2))
-    os.replace(tmp, res_dir / "result.json")
+    _replace(tmp, res_dir / "result.json")
     ckpt_path.unlink(missing_ok=True)
     log(f"{arm} s{seed} DONE val {result['val_loss']:.4f}")
     return "done"
@@ -286,7 +336,8 @@ def main() -> int:
     name = f"{a.arm}_s{a.seed}"
     status = run(a.arm, a.seed, stage_config(a.stage, a.device), data.load(),
                  HERE / "runs" / a.stage / name, HERE / "results" / a.stage / name,
-                 deadline=a.deadline, max_steps_now=a.max_steps_now,
+                 deadline=a.deadline, max_steps_now=a.max_steps_now, stop_file=HERE / "runs" / "STOP",
+                 status_file=HERE / "runs" / "status.json", status_extra={"stage": a.stage},
                  log=lambda s: print(time.strftime("%H:%M:%S"), s, flush=True))
     return EXIT_DONE if status == "done" else EXIT_PAUSED
 
