@@ -107,7 +107,9 @@ def test_standard_init_for_all_arms_and_old_init_only_where_asked():
 def test_stage_queues_only_name_known_arms_and_share_settings():
     for stage, spec in arms.STAGES.items():
         assert set(a for a, _ in spec["queue"]) <= set(arms.ARMS), stage
-    assert arms.STAGES["main"]["queue"][:2] == [("transformer", 0), ("v2", 0)]
+    # the arms that decide the design run first
+    assert [a for a, _ in arms.STAGES["main"]["queue"][:5]] == [
+        "transformer", "v2", "conv3_attn", "ssm3_attn", "lfm_style"]
 
 
 # ---- data -------------------------------------------------------------------------------

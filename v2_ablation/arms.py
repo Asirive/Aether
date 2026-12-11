@@ -138,7 +138,7 @@ STAGES: dict[str, dict] = {
     "main": dict(
         _COMMON, tokens=150_000_000, warmup=1000, eval_every=500, ckpt_every=250,
         queue=[(a, 0) for a in (
-            "transformer", "v2", "add_ssm", "add_conv", "no_attn", "ssm3_attn",
-            "conv3_attn", "v2_fsa2", "v2_router", "lfm_style")] + [("transformer", 1), ("v2", 1)],
+            "transformer", "v2", "conv3_attn", "ssm3_attn", "lfm_style",
+            "add_ssm", "add_conv", "no_attn", "v2_fsa2", "v2_router")] + [("transformer", 1), ("v2", 1)],
     ),
 }
