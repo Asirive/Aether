@@ -31,6 +31,7 @@ class SlidingWindowAttention(CausalSelfAttention):
 
     def __init__(self, d_model, n_heads, d_k, max_seq_len, window):
         super().__init__(d_model, n_heads, d_k, max_seq_len=max_seq_len)
+        self.window = window
         i = torch.arange(max_seq_len)
         gap = i.view(-1, 1) - i.view(1, -1)
         self.register_buffer("win_mask", (gap >= 0) & (gap < window), persistent=False)
@@ -46,6 +47,18 @@ class SlidingWindowAttention(CausalSelfAttention):
         out = F.scaled_dot_product_attention(q, k, heads(self.w_v(x)),
                                              attn_mask=self.win_mask[:length, :length])
         return self.w_o(out.transpose(1, 2).reshape(b, length, self.n_heads * self.d_k))
+
+    def init_state(self, batch, device=None, dtype=torch.float32):
+        return dict(super().init_state(batch, device=device, dtype=dtype), t=0)
+
+    def step(self, x, state):
+        """One-token decode keeping only the last `window` keys (memory stays flat)."""
+        b, t, h, dk = x.size(0), state["t"], self.n_heads, self.d_k
+        q = self._rope(self.w_q(x).view(b, h, 1, dk), t)
+        k = torch.cat([state["k"], self._rope(self.w_k(x).view(b, h, 1, dk), t)], dim=2)[:, :, -self.window:]
+        v = torch.cat([state["v"], self.w_v(x).view(b, h, 1, dk)], dim=2)[:, :, -self.window:]
+        out = F.scaled_dot_product_attention(q, k, v)
+        return self.w_o(out.reshape(b, h * dk)), dict(k=k, v=v, t=t + 1)
 
 
 @dataclass(frozen=True)
@@ -113,15 +126,17 @@ def _standard_init(model: AetherForCausalLM) -> None:
             block.mixer.post_init()
 
 
-def build(name: str, dims: Dims = Dims()) -> AetherForCausalLM:
+def build(name: str, dims: Dims = Dims(), max_positions: int | None = None) -> AetherForCausalLM:
+    """max_positions: room for longer inputs at evaluation. Weights are unchanged by it."""
     arm = ARMS[name]
+    positions = max_positions or dims.max_seq
     L = arm.n_layers or dims.n_layers
     layers =tuple(arm.block[i % len(arm.block)] for i in range(L))
     points = (L // 4, L // 2, 3 * L // 4) if arm.router else ()
     keep = (0.50, 0.70, 1.00) if arm.router else ()
     config = AetherConfig(
         vocab_size=dims.vocab, d_model=dims.d_model, d_inner=dims.d_inner, n_layers=L,
-        n_heads=dims.n_heads, d_k=dims.d_k, max_seq_len=dims.max_seq,
+        n_heads=dims.n_heads, d_k=dims.d_k, max_seq_len=positions,
         arch="aether_v2", layer_pattern=tuple("attn" if m == "swa" else m for m in layers),
         ssm_head_dim=dims.ssm_head_dim, ssm_state_dim=dims.ssm_state_dim,
         fsa2_chunk_size=dims.chunk, mod_routing_points=points, mod_keep_ratios=keep,
@@ -130,7 +145,7 @@ def build(name: str, dims: Dims = Dims()) -> AetherForCausalLM:
     for block, kind in zip(model.blocks, layers):
         if kind == "swa":
             block.mixer = SlidingWindowAttention(
-                dims.d_model, dims.n_heads, dims.d_k, dims.max_seq,
+                dims.d_model, dims.n_heads, dims.d_k, positions,
                 window=dims.max_seq // 8)   # 128: a quarter of the training length
     if arm.share:
         for i in range(arm.share, L):
