@@ -50,6 +50,27 @@ def test_queue_rows_mark_stopped_and_failed_runs(tmp_path):
     assert rows["add_ssm"].state == "failed"
 
 
+def test_queue_follows_edits_to_arms_py_without_restarting_the_dashboard(tmp_path, monkeypatch):
+    src = ('"a": Arm(("attn",), what="first"),\n# Settings shared by every arm\n'
+           'STAGES = {"main": dict(tokens=100, batch=1, seq=10, queue=%s)}\n')
+    arms_py = tmp_path / "arms.py"
+    arms_py.write_text(src % '[("a", 0)]', encoding="utf-8")
+    monkeypatch.setattr(ds, "HERE", tmp_path)
+    monkeypatch.setattr(ds, "_ARMS_CACHE", {})
+    assert ds.stage_info()["main"]["queue"] == [("a", 0)]
+    arms_py.write_text(src % '[("a", 0), ("b", 0)]', encoding="utf-8")
+    import os
+    os.utime(arms_py, (arms_py.stat().st_atime, arms_py.stat().st_mtime + 5))
+    assert ds.stage_info()["main"]["queue"] == [("a", 0), ("b", 0)]
+
+
+def test_the_arm_training_now_is_listed_even_if_the_queue_does_not_name_it(tmp_path):
+    root = _make(tmp_path)
+    status = dict(stage="screen", arm="mystery", seed=0, step=40, steps=2441, time=1000.0)
+    rows = {r.arm: r for r in ds.queue_rows(root, "screen", status, running=True)}
+    assert (rows["mystery"].state, rows["mystery"].step) == ("running", 40)
+
+
 def test_log_lines_flag_errors_but_not_warnings():
     assert ds.is_error("torch.AcceleratorError: CUDA error: unspecified launch failure")
     assert ds.is_error("2026-01-01 screen/v2_s0 failed with exit code 1")

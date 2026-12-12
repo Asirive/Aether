@@ -98,6 +98,17 @@ def test_balanced_arm_has_one_ssm_layer_in_every_four_and_runs_right_after_the_d
     assert arms.STAGES["main"]["queue"][5] == ("balanced", 0)
 
 
+def test_ssm_light_arm_has_exactly_one_ssm_in_twelve_layers_and_runs_after_balanced():
+    dims = dataclasses.replace(TINY, n_layers=12)
+    ref = arms.build("v2", TINY)
+    name_of = dict(zip(arms.ARMS["v2"].block, (type(b.mixer).__name__ for b in ref.blocks)))
+    kinds = [type(b.mixer).__name__ for b in arms.build("ssm_light", dims).blocks]
+    assert kinds.count(name_of["ssm"]) == 1
+    assert kinds.count(name_of["attn"]) == 3 and kinds.count(name_of["conv"]) == 8
+    assert kinds[3::4] == [name_of["attn"]] * 3          # attention every fourth layer, like v2
+    assert arms.STAGES["main"]["queue"][6] == ("ssm_light", 0)
+
+
 def test_model_size_settings_stay_the_same_so_saved_checkpoints_resume():
     # Checkpoints store these and refuse to resume if any key or value differs.
     assert dataclasses.asdict(arms.Dims()) == dict(

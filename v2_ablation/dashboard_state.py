@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 
 _ERROR = re.compile(r"Traceback|\b\w*Error\b|Exception|failed with exit code|CUDA error|non-finite|another runner")
 _ARMS_CACHE: dict = {}
+_ARMS_MTIME: float | None = None
 
 
 def is_error(line: str) -> bool:
@@ -23,8 +24,13 @@ def is_error(line: str) -> bool:
 
 def stage_info() -> dict:
     """{stage: {tokens, tokens_per_step, queue, what}} read from arms.py without importing torch."""
-    if not _ARMS_CACHE:
-        src = (HERE / "arms.py").read_text(encoding="utf-8")
+    global _ARMS_MTIME
+    path = HERE / "arms.py"
+    mtime = path.stat().st_mtime
+    if _ARMS_MTIME != mtime or not _ARMS_CACHE:   # re-read when arms.py changes (queue edits)
+        _ARMS_CACHE.clear()
+        _ARMS_MTIME = mtime
+        src = path.read_text(encoding="utf-8")
         start = src.index("# Settings shared by every arm")
         space: dict = {}
         exec(compile(src[start:], "arms.py", "exec"), space)      # plain dicts, no imports
@@ -95,7 +101,10 @@ def queue_rows(root: Path, stage: str, status: dict | None, running: bool) -> li
     steps = info["tokens"] // info["per_step"]
     failed = " ".join(line for line in log_tail(root) if "failed with exit code" in line)
     out = []
-    for arm, seed in info["queue"]:
+    queue = list(info["queue"])
+    if status and status.get("stage") == stage and (status.get("arm"), status.get("seed")) not in queue:
+        queue.insert(0, (status["arm"], status["seed"]))   # a run the queue no longer names
+    for arm, seed in queue:
         d = root / "results" / stage / f"{arm}_s{seed}"
         base = root / "results" / stage / f"transformer_s{seed}"
         row = Row(arm, seed, info["what"].get(arm, ""), "waiting", steps=steps)

@@ -64,7 +64,7 @@ class Dims:
 
 @dataclass(frozen=True)
 class Arm:
-    block: tuple[str, str, str, str]   # repeated n_layers / 4 times
+    block: tuple[str, ...]   # repeated over the layers (cut short if longer than the model)
     router: bool = False
     old_init: bool = False
     what: str = ""
@@ -82,8 +82,11 @@ ARMS: dict[str, Arm] = {
     "v2_router": Arm(("conv", "ssm", "conv", "attn"), router=True, what="v2 + causal depth router"),
     # The block layout of LFM3, rebuilt from our parts; not Liquid's actual model.
     "lfm_style": Arm(("conv", "conv", "swa", "attn"), what="LFM-style: conv, conv, window attn, attn"),
-    # The SSM held up on long inputs; this keeps one in four for conv-like speed.
-    "balanced": Arm(("conv", "conv", "ssm", "attn"), what="one SSM per four layers"),
+    # Same layer counts as v2 (3 SSM in 12); only the SSM's position differs, LFM-style order.
+    "balanced": Arm(("conv", "conv", "ssm", "attn"), what="v2, SSM moved next to attention"),
+    # Between conv-only (0 SSM layers) and v2 (3): one SSM in twelve.
+    "ssm_light": Arm(("conv", "ssm", "conv", "attn") + ("conv", "conv", "conv", "attn") * 2,
+                     what="one SSM in twelve layers"),
     "transformer_oldinit": Arm(("attn", "attn", "attn", "attn"), old_init=True,
                                what="baseline, CPU-lab init"),
     "v2_oldinit": Arm(("conv", "ssm", "conv", "attn"), old_init=True, what="v2, CPU-lab init"),
@@ -105,17 +108,18 @@ def _standard_init(model: AetherForCausalLM) -> None:
 def build(name: str, dims: Dims = Dims()) -> AetherForCausalLM:
     arm = ARMS[name]
     L = dims.n_layers
+    layers = tuple(arm.block[i % len(arm.block)] for i in range(L))
     points = (L // 4, L // 2, 3 * L // 4) if arm.router else ()
     keep = (0.50, 0.70, 1.00) if arm.router else ()
     config = AetherConfig(
         vocab_size=dims.vocab, d_model=dims.d_model, d_inner=dims.d_inner, n_layers=L,
         n_heads=dims.n_heads, d_k=dims.d_k, max_seq_len=dims.max_seq,
-        arch="aether_v2", layer_pattern=tuple("attn" if m == "swa" else m for m in arm.block) * (L // 4),
+        arch="aether_v2", layer_pattern=tuple("attn" if m == "swa" else m for m in layers),
         ssm_head_dim=dims.ssm_head_dim, ssm_state_dim=dims.ssm_state_dim,
         fsa2_chunk_size=dims.chunk, mod_routing_points=points, mod_keep_ratios=keep,
     )
     model = AetherForCausalLM(config)
-    for block, kind in zip(model.blocks, arm.block * (L // 4)):
+    for block, kind in zip(model.blocks, layers):
         if kind == "swa":
             block.mixer = SlidingWindowAttention(
                 dims.d_model, dims.n_heads, dims.d_k, dims.max_seq,
@@ -140,7 +144,7 @@ STAGES: dict[str, dict] = {
     "main": dict(
         _COMMON, tokens=150_000_000, warmup=1000, eval_every=500, ckpt_every=250,
         queue=[(a, 0) for a in (
-            "transformer", "v2", "conv3_attn", "ssm3_attn", "lfm_style", "balanced",
+            "transformer", "v2", "conv3_attn", "ssm3_attn", "lfm_style", "balanced", "ssm_light",
             "add_ssm", "add_conv", "no_attn", "v2_fsa2")] + [("transformer", 1), ("v2", 1)],
     ),
 }
