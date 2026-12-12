@@ -82,6 +82,8 @@ ARMS: dict[str, Arm] = {
     "v2_router": Arm(("conv", "ssm", "conv", "attn"), router=True, what="v2 + causal depth router"),
     # The block layout of LFM3, rebuilt from our parts; not Liquid's actual model.
     "lfm_style": Arm(("conv", "conv", "swa", "attn"), what="LFM-style: conv, conv, window attn, attn"),
+    # The SSM held up on long inputs; this keeps one in four for conv-like speed.
+    "balanced": Arm(("conv", "conv", "ssm", "attn"), what="one SSM per four layers"),
     "transformer_oldinit": Arm(("attn", "attn", "attn", "attn"), old_init=True,
                                what="baseline, CPU-lab init"),
     "v2_oldinit": Arm(("conv", "ssm", "conv", "attn"), old_init=True, what="v2, CPU-lab init"),
@@ -138,7 +140,7 @@ STAGES: dict[str, dict] = {
     "main": dict(
         _COMMON, tokens=150_000_000, warmup=1000, eval_every=500, ckpt_every=250,
         queue=[(a, 0) for a in (
-            "transformer", "v2", "conv3_attn", "ssm3_attn", "lfm_style",
+            "transformer", "v2", "conv3_attn", "ssm3_attn", "lfm_style", "balanced",
             "add_ssm", "add_conv", "no_attn", "v2_fsa2")] + [("transformer", 1), ("v2", 1)],
     ),
 }

@@ -89,6 +89,15 @@ def test_lfm_style_arm_runs_in_both_stages():
         assert ("lfm_style", 0) in arms.STAGES[stage]["queue"]
 
 
+def test_balanced_arm_has_one_ssm_layer_in_every_four_and_runs_right_after_the_deciding_arms():
+    model = arms.build("balanced", TINY)
+    kinds = [type(b.mixer).__name__ for b in model.blocks]
+    ref = arms.build("v2", TINY)
+    names = {k: type(b.mixer).__name__ for k, b in zip(arms.ARMS["v2"].block, ref.blocks)}
+    assert kinds == [names["conv"], names["conv"], names["ssm"], names["attn"]] * (TINY.n_layers // 4)
+    assert arms.STAGES["main"]["queue"][5] == ("balanced", 0)
+
+
 def test_model_size_settings_stay_the_same_so_saved_checkpoints_resume():
     # Checkpoints store these and refuse to resume if any key or value differs.
     assert dataclasses.asdict(arms.Dims()) == dict(
