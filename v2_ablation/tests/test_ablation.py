@@ -21,6 +21,7 @@ import train  # noqa: E402
 
 TINY = arms.Dims(vocab=97, d_model=64, d_inner=192, n_layers=4, n_heads=2, d_k=32, max_seq=128,
                  ssm_head_dim=16, ssm_state_dim=16, chunk=16)
+TINY_12 = dataclasses.replace(TINY, n_layers=12)
 
 
 def tiny_cfg(**kw):
@@ -41,6 +42,8 @@ def test_every_arm_is_parameter_matched_at_experiment_size():
     base = arms.build("transformer").num_parameters()
     assert 50e6 <= base <= 150e6
     for name in arms.ARMS:
+        if name in ("v2_loop2", "v2_6layer"):
+            continue                     # half the layer weights on purpose; checked below
         n = arms.build(name).num_parameters()
         assert abs(n - base) / base < 0.01, (name, n, base)
 
@@ -107,6 +110,28 @@ def test_ssm_light_arm_has_exactly_one_ssm_in_twelve_layers_and_runs_after_balan
     assert kinds.count(name_of["attn"]) == 3 and kinds.count(name_of["conv"]) == 8
     assert kinds[3::4] == [name_of["attn"]] * 3          # attention every fourth layer, like v2
     assert arms.STAGES["main"]["queue"][6] == ("ssm_light", 0)
+
+
+def test_looped_arm_runs_six_shared_layers_twice_and_its_control_runs_them_once():
+    loop, once = arms.build("v2_loop2", TINY_12), arms.build("v2_6layer", TINY_12)
+    assert len(loop.blocks) == 12 and len(once.blocks) == 6
+    assert all(loop.blocks[i] is loop.blocks[i + 6] for i in range(6))
+    assert len({id(b) for b in loop.blocks}) == 6
+    assert loop.num_parameters() == once.num_parameters()       # same weights, twice the work
+    assert [type(b.mixer) for b in loop.blocks[:6]] == [type(b.mixer) for b in once.blocks]
+    q = [a for a, _ in arms.STAGES["main"]["queue"]]
+    assert q[7:9] == ["v2_loop2", "v2_6layer"]
+
+
+def test_looped_arm_resumes_from_a_checkpoint_with_its_layers_still_shared(tmp_path, corpus):
+    cfg = tiny_cfg(dims=TINY_12)
+    assert train.run("v2_loop2", 0, cfg, corpus, tmp_path / "r", tmp_path / "res", max_steps_now=3) == "paused"
+    assert train.run("v2_loop2", 0, cfg, corpus, tmp_path / "r", tmp_path / "res") == "done"
+    w = torch.load(tmp_path / "r" / "final.pt", weights_only=True)
+    shared = [k for k in w if k.startswith("blocks.0.")]
+    assert shared
+    for k in shared:
+        assert torch.equal(w[k], w[k.replace("blocks.0.", "blocks.6.", 1)])
 
 
 def test_model_size_settings_stay_the_same_so_saved_checkpoints_resume():

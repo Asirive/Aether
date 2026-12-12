@@ -68,7 +68,11 @@ class Arm:
     router: bool = False
     old_init: bool = False
     what: str = ""
+    share: int = 0       # > 0: only this many distinct layers; layer i reuses layer i % share
+    n_layers: int = 0    # > 0: this many layers instead of the experiment's
 
+
+_LOOP6 = ("conv", "ssm", "conv", "attn", "conv", "attn")
 
 ARMS: dict[str, Arm] = {
     "transformer": Arm(("attn", "attn", "attn", "attn"), what="baseline"),
@@ -87,6 +91,10 @@ ARMS: dict[str, Arm] = {
     # Between conv-only (0 SSM layers) and v2 (3): one SSM in twelve.
     "ssm_light": Arm(("conv", "ssm", "conv", "attn") + ("conv", "conv", "conv", "attn") * 2,
                      what="one SSM in twelve layers"),
+    # Looping: 6 distinct layers run twice = the work of 12 layers with half the layer weights.
+    # v2_6layer is the control: the same 6 layers run once. Looping must beat it to be worth it.
+    "v2_loop2": Arm(_LOOP6, share=6, what="6 shared layers run twice"),
+    "v2_6layer": Arm(_LOOP6, n_layers=6, what="the same 6 layers run once"),
     "transformer_oldinit": Arm(("attn", "attn", "attn", "attn"), old_init=True,
                                what="baseline, CPU-lab init"),
     "v2_oldinit": Arm(("conv", "ssm", "conv", "attn"), old_init=True, what="v2, CPU-lab init"),
@@ -107,8 +115,8 @@ def _standard_init(model: AetherForCausalLM) -> None:
 
 def build(name: str, dims: Dims = Dims()) -> AetherForCausalLM:
     arm = ARMS[name]
-    L = dims.n_layers
-    layers = tuple(arm.block[i % len(arm.block)] for i in range(L))
+    L = arm.n_layers or dims.n_layers
+    layers =tuple(arm.block[i % len(arm.block)] for i in range(L))
     points = (L // 4, L // 2, 3 * L // 4) if arm.router else ()
     keep = (0.50, 0.70, 1.00) if arm.router else ()
     config = AetherConfig(
@@ -124,6 +132,9 @@ def build(name: str, dims: Dims = Dims()) -> AetherForCausalLM:
             block.mixer = SlidingWindowAttention(
                 dims.d_model, dims.n_heads, dims.d_k, dims.max_seq,
                 window=dims.max_seq // 8)   # 128: a quarter of the training length
+    if arm.share:
+        for i in range(arm.share, L):
+            model.blocks[i] = model.blocks[i % arm.share]
     if not arm.old_init:
         _standard_init(model)
     return model
@@ -145,6 +156,6 @@ STAGES: dict[str, dict] = {
         _COMMON, tokens=150_000_000, warmup=1000, eval_every=500, ckpt_every=250,
         queue=[(a, 0) for a in (
             "transformer", "v2", "conv3_attn", "ssm3_attn", "lfm_style", "balanced", "ssm_light",
-            "add_ssm", "add_conv", "no_attn", "v2_fsa2")] + [("transformer", 1), ("v2", 1)],
+            "v2_loop2", "v2_6layer", "add_ssm", "add_conv", "no_attn", "v2_fsa2")] + [("transformer", 1), ("v2", 1)],
     ),
 }
